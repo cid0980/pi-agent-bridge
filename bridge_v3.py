@@ -141,7 +141,7 @@ _MAX_JSON_BYTES = _env_int("BRIDGE_MAX_BODY_MB", 64) * 2 ** 20
 _MAX_UPLOAD_BYTES = _env_int("BRIDGE_MAX_UPLOAD_MB", 4096) * 2 ** 20
 # Paths that work without the token. Everything else is refused BEFORE the
 # request body is read (#X2) — /openapi.json included.
-_PUBLIC_PATHS = {"/", "/ui", "/health", "/favicon.ico", "/pi-status", "/api/pi-status"}
+_PUBLIC_PATHS = {"/", "/ui", "/health", "/favicon.ico", "/pi-status", "/api/pi-status", "/pi-admin", "/api/pi-admin"}
 # agent_bridge.log (the file the launcher banner names) gets one metadata line
 # per request too — no bodies there (#LOG1).
 alog = logging.getLogger("agent-bridge.audit")
@@ -423,7 +423,7 @@ async def _audit(request: Request, call_next):
     control = path.startswith('/chat/') or path.startswith('/companion/') or path=='/agent/status'
     safe_read = method=='GET' and path in ('/', '/ui', '/health','/status','/agent/status','/activity',
         '/setup/overlay','/companion/settings','/activity/feed','/favicon.ico',
-        '/pi-status','/api/pi-status')
+        '/pi-status','/api/pi-status','/pi-admin','/api/pi-admin')
     def notice(response):
         if token_ok:
             a=COMPANION.attention()

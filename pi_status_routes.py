@@ -3,13 +3,17 @@
 These routes intentionally expose no tokens, shell access, files, or account data.
 Register them from bridge_v3.py with register_routes(app).
 """
+import base64
+import re
+import secrets
 import socket
 import subprocess
 import time
 import urllib.request
 from pathlib import Path
 
-from fastapi.responses import HTMLResponse
+from fastapi import Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 
 def _service_state(name: str) -> str:
@@ -42,6 +46,43 @@ def _bridge_health() -> bool:
             return response.status == 200
     except Exception:
         return False
+
+
+def _admin_authorized(request: Request) -> bool:
+    try:
+        expected = Path("/home/piuser/agent_bridge/.pi_admin_password").read_text().strip()
+        header = request.headers.get("authorization", "")
+        if not header.startswith("Basic "):
+            return False
+        decoded = base64.b64decode(header[6:]).decode("utf-8")
+        username, password = decoded.split(":", 1)
+        return secrets.compare_digest(username, "admin") and secrets.compare_digest(password, expected)
+    except Exception:
+        return False
+
+
+def _unauthorized() -> JSONResponse:
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Admin authentication required"},
+        headers={"WWW-Authenticate": 'Basic realm="Pi Admin"'},
+    )
+
+
+def _quick_url():
+    try:
+        text = Path("/home/piuser/agent_bridge/cloudflared.log").read_text(errors="replace")
+        urls = re.findall(r"https://[a-z0-9-]+\.trycloudflare\.com", text)
+        return urls[-1] if urls else None
+    except Exception:
+        return None
+
+
+def _bridge_token():
+    try:
+        return Path("/home/piuser/agent_bridge/.bridge_token").read_text().strip()
+    except Exception:
+        return None
 
 
 def status_data() -> dict:
@@ -108,6 +149,33 @@ $('refresh').addEventListener('click',load);load();setInterval(load,5000);
 </script></body></html>"""
 
 
+_ADMIN_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Admin — Private Credentials</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--card:#151d33;--text:#eef2ff;--muted:#9aa7c7;--accent:#67e8f9}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif;padding:32px 18px}main{max-width:760px;margin:auto;background:var(--card);border:1px solid #334155;border-radius:18px;padding:26px}h1{margin-top:0}a{color:var(--accent)}label{display:block;color:var(--muted);margin:18px 0 6px}input{width:100%;padding:12px;border-radius:10px;border:1px solid #475569;background:#0b1020;color:var(--text);font:inherit}button{margin-top:10px;background:var(--accent);color:#082f49;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}.note{color:var(--muted);font-size:.9rem}#error{color:#fb7185;min-height:1.5em}
+</style>
+</head>
+<body><main>
+<h1>Pi Admin</h1>
+<p class="note">Private credentials. Do not share this page or its contents.</p>
+<div id="error" role="alert"></div>
+<label for="quick">Quick tunnel URL</label><input id="quick" readonly><button id="copy-quick">Copy quick URL</button>
+<label for="token">Pi bridge token</label><input id="token" readonly><button id="copy-token">Copy bridge token</button>
+<p><a href="/pi-status" target="_blank" rel="noopener">Open public Pi status</a></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+async function load(){try{const r=await fetch('/api/pi-admin',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const d=await r.json();$('quick').value=d.quick_url||'';$('token').value=d.bridge_token||'';$('error').textContent=''}catch(e){$('error').textContent='Unable to load private credentials: '+e.message}}
+function copy(id){const el=$(id);el.select();if(navigator.clipboard)navigator.clipboard.writeText(el.value)}
+$('copy-quick').addEventListener('click',()=>copy('quick'));$('copy-token').addEventListener('click',()=>copy('token'));load();
+</script></body></html>"""
+
+
 def register_routes(app):
     @app.get("/pi-status", include_in_schema=False)
     def pi_status_page():
@@ -116,3 +184,18 @@ def register_routes(app):
     @app.get("/api/pi-status", include_in_schema=False)
     def pi_status_api():
         return status_data()
+
+    @app.get("/pi-admin", include_in_schema=False)
+    def pi_admin_page(request: Request):
+        if not _admin_authorized(request):
+            return _unauthorized()
+        return HTMLResponse(_ADMIN_HTML)
+
+    @app.get("/api/pi-admin", include_in_schema=False)
+    def pi_admin_api(request: Request):
+        if not _admin_authorized(request):
+            return _unauthorized()
+        return {
+            "quick_url": _quick_url(),
+            "bridge_token": _bridge_token(),
+        }
