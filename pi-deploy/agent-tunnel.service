@@ -1,0 +1,19 @@
+[Unit]
+Description=Cloudflared quick tunnel for Pi Agent Bridge
+After=network-online.target agent-bridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=piuser
+Group=piuser
+Environment=HOME=/home/piuser
+WorkingDirectory=/home/piuser/agent_bridge
+ExecStart=/home/piuser/.local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8765
+StandardOutput=append:/home/piuser/agent_bridge/cloudflared.log
+StandardError=append:/home/piuser/agent_bridge/cloudflared.log
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

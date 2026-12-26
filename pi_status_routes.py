@@ -1,0 +1,118 @@
+"""Public, status-only Pi dashboard routes for the Agent Bridge.
+
+These routes intentionally expose no tokens, shell access, files, or account data.
+Register them from bridge_v3.py with register_routes(app).
+"""
+import socket
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+from fastapi.responses import HTMLResponse
+
+
+def _service_state(name: str) -> str:
+    try:
+        result = subprocess.run(
+            ["systemctl", "is-active", name], capture_output=True, text=True, timeout=3
+        )
+        return result.stdout.strip() or "unknown"
+    except Exception:
+        return "unavailable"
+
+
+def _temperature_c():
+    try:
+        raw = Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()
+        return round(int(raw) / 1000, 1)
+    except Exception:
+        try:
+            result = subprocess.run(
+                ["vcgencmd", "measure_temp"], capture_output=True, text=True, timeout=3
+            )
+            return result.stdout.strip()
+        except Exception:
+            return None
+
+
+def _bridge_health() -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def status_data() -> dict:
+    import psutil
+
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+    return {
+        "hostname": socket.gethostname(),
+        "uptime_seconds": int(time.time() - psutil.boot_time()),
+        "cpu_percent": round(psutil.cpu_percent(interval=0.2), 1),
+        "cpu_cores": psutil.cpu_count(logical=True),
+        "memory": {
+            "percent": round(memory.percent, 1),
+            "used_gb": round(memory.used / (1024 ** 3), 1),
+            "total_gb": round(memory.total / (1024 ** 3), 1),
+        },
+        "disk": {
+            "percent": round(disk.percent, 1),
+            "used_gb": round(disk.used / (1024 ** 3), 1),
+            "free_gb": round(disk.free / (1024 ** 3), 1),
+            "total_gb": round(disk.total / (1024 ** 3), 1),
+        },
+        "temperature_c": _temperature_c(),
+        "services": {
+            "agent-bridge": _service_state("agent-bridge.service"),
+            "agent-tunnel": _service_state("agent-tunnel.service"),
+        },
+        "bridge_health": _bridge_health(),
+    }
+
+
+_STATUS_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Status</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--card:#151d33;--text:#eef2ff;--muted:#9aa7c7;--accent:#67e8f9;--ok:#4ade80;--bad:#fb7185}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#172554,var(--bg));color:var(--text);font:16px/1.5 system-ui,sans-serif;min-height:100vh;padding:32px 18px}main{max-width:1050px;margin:auto}header{display:flex;justify-content:space-between;gap:16px;align-items:end;margin-bottom:24px}h1{margin:0;font-size:2rem}small{color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px}.card{background:color-mix(in srgb,var(--card) 94%,transparent);border:1px solid #334155;border-radius:18px;padding:20px;box-shadow:0 12px 30px #0003}.label{color:var(--muted);font-size:.85rem;text-transform:uppercase;letter-spacing:.08em}.value{font-size:2rem;font-weight:700;margin:8px 0}.detail{color:var(--muted);font-size:.9rem}.wide{grid-column:1/-1}.services{display:grid;gap:10px}.service{display:flex;justify-content:space-between;border-bottom:1px solid #334155;padding-bottom:8px}.ok{color:var(--ok)}.bad{color:var(--bad)}button{background:var(--accent);color:#082f49;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}#error{color:var(--bad);min-height:1.5em}footer{color:var(--muted);margin-top:20px;font-size:.85rem}
+</style>
+</head>
+<body><main>
+<header><div><h1>Pi Status</h1><small id="hostname">Raspberry Pi</small></div><button id="refresh">Refresh</button></header>
+<div id="error" role="alert"></div>
+<section class="grid">
+<div class="card"><div class="label">CPU</div><div class="value" id="cpu">—</div><div class="detail" id="cores"></div></div>
+<div class="card"><div class="label">Memory</div><div class="value" id="memory">—</div><div class="detail" id="memory-detail"></div></div>
+<div class="card"><div class="label">Storage</div><div class="value" id="disk">—</div><div class="detail" id="disk-detail"></div></div>
+<div class="card"><div class="label">Uptime</div><div class="value" id="uptime">—</div><div class="detail">Since boot</div></div>
+<div class="card"><div class="label">Temperature</div><div class="value" id="temperature">—</div><div class="detail">Thermal zone</div></div>
+<div class="card"><div class="label">Bridge health</div><div class="value" id="health">—</div><div class="detail">Local health endpoint</div></div>
+<div class="card wide"><div class="label">Services</div><div class="services" id="services"></div></div>
+</section>
+<footer>Status only. No credentials, tokens, files, or shell access are shown. Updates every 5 seconds.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const uptime=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return `${d}d ${h}h ${m}m`};
+const state=(el,text)=>{el.textContent=text;el.className=text==='active'?'ok':'bad'};
+async function load(){try{const r=await fetch('/api/pi-status',{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const d=await r.json();$('error').textContent='';$('hostname').textContent=d.hostname;$('cpu').textContent=d.cpu_percent+'%';$('cores').textContent=d.cpu_cores+' logical cores';$('memory').textContent=d.memory.percent+'%';$('memory-detail').textContent=`${d.memory.used_gb} GB used of ${d.memory.total_gb} GB`;$('disk').textContent=d.disk.percent+'%';$('disk-detail').textContent=`${d.disk.free_gb} GB free of ${d.disk.total_gb} GB`;$('uptime').textContent=uptime(d.uptime_seconds);$('temperature').textContent=d.temperature_c==null?'—':d.temperature_c+' °C';state($('health'),d.bridge_health?'active':'offline');$('health').textContent=d.bridge_health?'Healthy':'Offline';const services=$('services');services.replaceChildren();for(const [name,value] of Object.entries(d.services)){const row=document.createElement('div');row.className='service';const label=document.createElement('span');label.textContent=name;const status=document.createElement('span');status.textContent=value;state(status,value);row.append(label,status);services.append(row)}}catch(e){$('error').textContent='Unable to load status: '+e.message}}
+$('refresh').addEventListener('click',load);load();setInterval(load,5000);
+</script></body></html>"""
+
+
+def register_routes(app):
+    @app.get("/pi-status", include_in_schema=False)
+    def pi_status_page():
+        return HTMLResponse(_STATUS_HTML)
+
+    @app.get("/api/pi-status", include_in_schema=False)
+    def pi_status_api():
+        return status_data()

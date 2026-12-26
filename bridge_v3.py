@@ -141,7 +141,7 @@ _MAX_JSON_BYTES = _env_int("BRIDGE_MAX_BODY_MB", 64) * 2 ** 20
 _MAX_UPLOAD_BYTES = _env_int("BRIDGE_MAX_UPLOAD_MB", 4096) * 2 ** 20
 # Paths that work without the token. Everything else is refused BEFORE the
 # request body is read (#X2) — /openapi.json included.
-_PUBLIC_PATHS = {"/", "/ui", "/health", "/favicon.ico"}
+_PUBLIC_PATHS = {"/", "/ui", "/health", "/favicon.ico", "/pi-status", "/api/pi-status"}
 # agent_bridge.log (the file the launcher banner names) gets one metadata line
 # per request too — no bodies there (#LOG1).
 alog = logging.getLogger("agent-bridge.audit")
@@ -422,7 +422,8 @@ async def _audit(request: Request, call_next):
     # Never log chat bodies or make them desktop activity events.
     control = path.startswith('/chat/') or path.startswith('/companion/') or path=='/agent/status'
     safe_read = method=='GET' and path in ('/', '/ui', '/health','/status','/agent/status','/activity',
-        '/setup/overlay','/companion/settings','/activity/feed','/favicon.ico')
+        '/setup/overlay','/companion/settings','/activity/feed','/favicon.ico',
+        '/pi-status','/api/pi-status')
     def notice(response):
         if token_ok:
             a=COMPANION.attention()
@@ -3454,6 +3455,11 @@ def run(body: RunBody):
     if warn and not body.force:
         raise HTTPException(409, warn)
     return _run_structured(body.command, body.cwd, body.shell, body.timeout)
+
+
+# Public status-only Pi dashboard. Administrative routes remain token-protected.
+from pi_status_routes import register_routes as _register_pi_status_routes
+_register_pi_status_routes(app)
 
 
 # ======================================================================
