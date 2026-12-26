@@ -13,7 +13,10 @@ import urllib.request
 from pathlib import Path
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+
+PWA_DIR = Path(__file__).parent / "pwa"
 
 
 def _service_state(name: str) -> str:
@@ -120,6 +123,10 @@ _STATUS_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1020">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/pwa-icon-192.png">
+<link rel="apple-touch-icon" href="/pwa-icon-192.png">
 <title>Pi Status</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--card:#151d33;--text:#eef2ff;--muted:#9aa7c7;--accent:#67e8f9;--ok:#4ade80;--bad:#fb7185}
@@ -127,7 +134,7 @@ _STATUS_HTML = r"""<!doctype html>
 </style>
 </head>
 <body><main>
-<header><div><h1>Pi Status</h1><small id="hostname">Raspberry Pi</small></div><div class="actions"><a class="admin-link" href="/pi-admin">Admin</a><button id="refresh">Refresh</button></div></header>
+<header><div><h1>Pi Status</h1><small id="hostname">Raspberry Pi</small></div><div class="actions"><button id="install" hidden>Install app</button><a class="admin-link" href="/pi-admin">Admin</a><button id="refresh">Refresh</button></div></header>
 <div id="error" role="alert"></div>
 <section class="grid">
 <div class="card"><div class="label">CPU</div><div class="value" id="cpu">—</div><div class="detail" id="cores"></div></div>
@@ -146,6 +153,11 @@ const uptime=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.f
 const state=(el,text)=>{el.textContent=text;el.className=text==='active'?'ok':'bad'};
 async function load(){try{const r=await fetch('/api/pi-status',{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const d=await r.json();$('error').textContent='';$('hostname').textContent=d.hostname;$('cpu').textContent=d.cpu_percent+'%';$('cores').textContent=d.cpu_cores+' logical cores';$('memory').textContent=d.memory.percent+'%';$('memory-detail').textContent=`${d.memory.used_gb} GB used of ${d.memory.total_gb} GB`;$('disk').textContent=d.disk.percent+'%';$('disk-detail').textContent=`${d.disk.free_gb} GB free of ${d.disk.total_gb} GB`;$('uptime').textContent=uptime(d.uptime_seconds);$('temperature').textContent=d.temperature_c==null?'—':d.temperature_c+' °C';state($('health'),d.bridge_health?'active':'offline');$('health').textContent=d.bridge_health?'Healthy':'Offline';const services=$('services');services.replaceChildren();for(const [name,value] of Object.entries(d.services)){const row=document.createElement('div');row.className='service';const label=document.createElement('span');label.textContent=name;const status=document.createElement('span');status.textContent=value;state(status,value);row.append(label,status);services.append(row)}}catch(e){$('error').textContent='Unable to load status: '+e.message}}
 $('refresh').addEventListener('click',load);load();setInterval(load,5000);
+let deferredInstallPrompt=null;
+const installButton=$('install');
+window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();deferredInstallPrompt=event;installButton.hidden=false;});
+installButton.addEventListener('click',async()=>{if(!deferredInstallPrompt)return;installButton.hidden=true;await deferredInstallPrompt.prompt();deferredInstallPrompt=null;});
+if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});});}
 </script></body></html>"""
 
 
@@ -177,6 +189,22 @@ $('copy-quick').addEventListener('click',()=>copy('quick'));$('copy-token').addE
 
 
 def register_routes(app):
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def pwa_manifest():
+        return FileResponse(PWA_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/sw.js", include_in_schema=False)
+    def pwa_service_worker():
+        return FileResponse(PWA_DIR / "sw.js", media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
+
+    @app.get("/pwa-icon-192.png", include_in_schema=False)
+    def pwa_icon_192():
+        return FileResponse(PWA_DIR / "pwa-icon-192.png", media_type="image/png")
+
+    @app.get("/pwa-icon-512.png", include_in_schema=False)
+    def pwa_icon_512():
+        return FileResponse(PWA_DIR / "pwa-icon-512.png", media_type="image/png")
+
     @app.get("/pi-status", include_in_schema=False)
     def pi_status_page():
         return HTMLResponse(_STATUS_HTML)
